@@ -1,0 +1,8 @@
+.git
+.next
+node_modules
+backend/__pycache__
+backend/.venv
+backend/.python-version
+backend/.mypy_cache
+backend/.pytest_cache
