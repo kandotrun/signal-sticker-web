@@ -517,7 +517,15 @@ export default function Home() {
                       )}
                     </div>
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="truncate text-sm font-semibold text-zinc-800">
+                      <div
+                        className="text-sm font-semibold leading-snug text-zinc-800"
+                        style={{
+                          display: "-webkit-box",
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: "vertical",
+                          overflow: "hidden",
+                        }}
+                      >
                         {item.title ?? "-"}
                       </div>
                       <div className="truncate text-xs text-zinc-500">
@@ -568,7 +576,15 @@ export default function Home() {
                       )}
                     </div>
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="truncate text-sm font-semibold text-zinc-800">
+                      <div
+                        className="text-sm font-semibold leading-snug text-zinc-800"
+                        style={{
+                          display: "-webkit-box",
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: "vertical",
+                          overflow: "hidden",
+                        }}
+                      >
                         {item.title ?? "-"}
                       </div>
                       <div className="truncate text-xs text-zinc-500">
@@ -640,7 +656,15 @@ export default function Home() {
                     )}
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <div className="truncate text-sm font-semibold text-zinc-800">
+                    <div
+                      className="text-sm font-semibold leading-snug text-zinc-800"
+                      style={{
+                        display: "-webkit-box",
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
+                      }}
+                    >
                       {item.title ?? "-"}
                     </div>
                     <div className="truncate text-xs text-zinc-500">
