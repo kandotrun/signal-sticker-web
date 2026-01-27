@@ -43,6 +43,8 @@ type GalleryItem = {
   title?: string | null;
   author?: string | null;
   cover_url?: string | null;
+  download_url?: string | null;
+  signal_url?: string | null;
   last_converted_at?: string | null;
   upload_count: number;
   last_uploaded_at?: string | null;
@@ -56,7 +58,7 @@ const translations = {
     heroTitle: "LINEスタンプをSignalへ",
     heroAccent: "ワンクリック変換",
     heroDescription:
-      "LINEのスタンプURLを貼るだけで、Signal用ステッカーパックを作成します。変換後にSignalへアップロードすると、インストールリンクが生成されます。",
+      "LINEのスタンプURLを貼るだけで、Signal用ステッカーパックを作成します。変換後に自動でSignalへアップロードし、インストールリンクが生成されます。",
     formTitle: "変換フォーム",
     statusIdle: "待機",
     statusPending: "待機中",
@@ -73,7 +75,7 @@ const translations = {
     errorStartConvert: "変換開始に失敗しました",
     errorStartUpload: "アップロード開始に失敗しました",
     errorGeneric: "失敗しました",
-    startConvert: "変換を開始",
+    startConvert: "変換してアップロード",
     startUpload: "Signalへアップロード",
     progressTitle: "進捗",
     installTitle: "Signalインストールリンク",
@@ -91,6 +93,7 @@ const translations = {
     searchButton: "検索する",
     searchEmpty: "該当するスタンプがありません",
     lineStoreLink: "LINEストア",
+    signalLink: "Signalへ追加",
     uploadCount: (count: number) => `保存 ${count}`,
   },
   en: {
@@ -100,7 +103,7 @@ const translations = {
     heroTitle: "Convert LINE Stickers to Signal",
     heroAccent: "One-click conversion",
     heroDescription:
-      "Paste a LINE sticker URL to create a Signal sticker pack. After uploading to Signal, an install link will be generated.",
+      "Paste a LINE sticker URL to create a Signal sticker pack. It will automatically upload to Signal and generate an install link.",
     formTitle: "Conversion",
     statusIdle: "Idle",
     statusPending: "Pending",
@@ -117,7 +120,7 @@ const translations = {
     errorStartConvert: "Failed to start conversion.",
     errorStartUpload: "Failed to start upload.",
     errorGeneric: "Something went wrong.",
-    startConvert: "Start conversion",
+    startConvert: "Convert & upload",
     startUpload: "Upload to Signal",
     progressTitle: "Progress",
     installTitle: "Signal install link",
@@ -135,6 +138,7 @@ const translations = {
     searchButton: "Search",
     searchEmpty: "No matches found",
     lineStoreLink: "LINE Store",
+    signalLink: "Add to Signal",
     uploadCount: (count: number) => `Saved ${count}`,
   },
 } as const;
@@ -155,6 +159,7 @@ export default function Home() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<GalleryItem[]>([]);
   const [searchBusy, setSearchBusy] = useState(false);
+  const [autoUploadJobId, setAutoUploadJobId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -250,6 +255,7 @@ export default function Home() {
     }
   }, [fetchPreview, fetchRanking, fetchRecent, job?.job_id, job?.status]);
 
+
   useEffect(() => {
     fetchRecent().catch(() => undefined);
     fetchRanking().catch(() => undefined);
@@ -272,6 +278,7 @@ export default function Home() {
         throw new Error(data?.detail ?? t.errorStartConvert);
       }
       const data = (await response.json()) as { job_id: string };
+      setAutoUploadJobId(data.job_id);
       await fetchStatus(data.job_id);
     } catch (err) {
       setError(err instanceof Error ? err.message : t.errorGeneric);
@@ -280,7 +287,7 @@ export default function Home() {
     }
   };
 
-  const startUpload = async () => {
+  const startUpload = useCallback(async () => {
     if (!job?.job_id) return;
     setBusy(true);
     setError(null);
@@ -301,7 +308,20 @@ export default function Home() {
     } finally {
       setBusy(false);
     }
-  };
+  }, [apiBase, job?.job_id, t.errorGeneric, t.errorStartUpload]);
+
+  useEffect(() => {
+    if (!autoUploadJobId || !job?.job_id) return;
+    if (job.job_id !== autoUploadJobId) return;
+    if (job.status === "failed") {
+      setAutoUploadJobId(null);
+      return;
+    }
+    if (job.status === "converted" && !busy) {
+      setAutoUploadJobId(null);
+      startUpload().catch(() => undefined);
+    }
+  }, [autoUploadJobId, busy, job?.job_id, job?.status, startUpload]);
 
   const runSearch = async () => {
     if (!searchQuery.trim()) {
@@ -407,22 +427,14 @@ export default function Home() {
               </div>
             )}
 
-            <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+            <div className="mt-6 flex flex-col gap-3">
               <button
                 type="button"
                 onClick={startConvert}
                 disabled={busy || !lineUrl}
-                className="w-full rounded-full bg-[#c25d1a] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#a64e18] disabled:cursor-not-allowed disabled:opacity-60 sm:flex-1 sm:h-12 sm:py-0"
+                className="w-full rounded-full bg-[#c25d1a] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#a64e18] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {t.startConvert}
-              </button>
-              <button
-                type="button"
-                onClick={startUpload}
-                disabled={busy || !job || job.status !== "converted"}
-                className="w-full rounded-full border border-zinc-200 bg-white px-6 py-3 text-sm font-semibold text-zinc-700 transition hover:border-zinc-400 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-1 sm:h-12 sm:py-0"
-              >
-                {t.startUpload}
               </button>
             </div>
           </div>
@@ -539,6 +551,16 @@ export default function Home() {
                       >
                         {t.lineStoreLink}
                       </a>
+                      {item.signal_url ? (
+                        <a
+                          href={item.signal_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs font-semibold text-zinc-700"
+                        >
+                          {t.signalLink}
+                        </a>
+                      ) : null}
                     </div>
                   </div>
                 ))}
@@ -601,6 +623,16 @@ export default function Home() {
                       >
                         {t.lineStoreLink}
                       </a>
+                      {item.signal_url ? (
+                        <a
+                          href={item.signal_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs font-semibold text-zinc-700"
+                        >
+                          {t.signalLink}
+                        </a>
+                      ) : null}
                     </div>
                   </div>
                 ))}

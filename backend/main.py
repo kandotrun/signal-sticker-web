@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import sqlite3
+import zipfile
 import time
 import urllib.request
 import uuid
@@ -81,6 +82,8 @@ class GalleryItem(BaseModel):
     title: str | None = None
     author: str | None = None
     cover_url: str | None = None
+    download_url: str | None = None
+    signal_url: str | None = None
     last_converted_at: str | None = None
     upload_count: int
     last_uploaded_at: str | None = None
@@ -114,6 +117,10 @@ def output_path(job_id: str) -> Path:
 
 def status_path(job_id: str) -> Path:
     return job_path(job_id) / "status.json"
+
+
+def zip_path(job_id: str) -> Path:
+    return job_path(job_id) / "output.zip"
 
 
 def normalize_line_url(url: str) -> str:
@@ -230,6 +237,8 @@ def init_db() -> None:
                 title TEXT,
                 author TEXT,
                 cover_url TEXT,
+                last_job_id TEXT,
+                signal_url TEXT,
                 created_at TEXT NOT NULL,
                 last_converted_at TEXT,
                 upload_count INTEGER NOT NULL DEFAULT 0,
@@ -237,6 +246,13 @@ def init_db() -> None:
             )
             """,
         )
+        existing = {
+            row[1] for row in conn.execute("PRAGMA table_info(packs)").fetchall()
+        }
+        if "last_job_id" not in existing:
+            conn.execute("ALTER TABLE packs ADD COLUMN last_job_id TEXT")
+        if "signal_url" not in existing:
+            conn.execute("ALTER TABLE packs ADD COLUMN signal_url TEXT")
         conn.commit()
     finally:
         conn.close()
@@ -254,6 +270,7 @@ def record_conversion(
     title: str | None,
     author: str | None,
     cover_url: str | None,
+    job_id: str,
 ) -> str:
     pack_id = pack_id_for(line_url, product_id)
     now = now_iso()
@@ -262,15 +279,16 @@ def record_conversion(
         conn.execute(
             """
             INSERT INTO packs (
-                pack_id, line_url, product_id, title, author, cover_url,
+                pack_id, line_url, product_id, title, author, cover_url, last_job_id,
                 created_at, last_converted_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(pack_id) DO UPDATE SET
                 line_url = excluded.line_url,
                 product_id = excluded.product_id,
                 title = excluded.title,
                 author = excluded.author,
                 cover_url = excluded.cover_url,
+                last_job_id = excluded.last_job_id,
                 last_converted_at = excluded.last_converted_at
             """,
             (
@@ -280,6 +298,7 @@ def record_conversion(
                 title,
                 author,
                 cover_url,
+                job_id,
                 now,
                 now,
             ),
@@ -290,7 +309,7 @@ def record_conversion(
     return pack_id
 
 
-def record_upload(pack_id: str) -> None:
+def record_upload(pack_id: str, signal_url: str | None) -> None:
     now = now_iso()
     conn = sqlite3.connect(DB_PATH)
     try:
@@ -298,10 +317,11 @@ def record_upload(pack_id: str) -> None:
             """
             UPDATE packs
             SET upload_count = upload_count + 1,
-                last_uploaded_at = ?
+                last_uploaded_at = ?,
+                signal_url = ?
             WHERE pack_id = ?
             """,
-            (now, pack_id),
+            (now, signal_url, pack_id),
         )
         conn.commit()
     finally:
@@ -320,6 +340,12 @@ def query_gallery(sql: str, params: tuple[Any, ...]) -> list[GalleryItem]:
                 title=row["title"],
                 author=row["author"],
                 cover_url=row["cover_url"],
+                download_url=(
+                    f"/api/jobs/{row['last_job_id']}/download"
+                    if row["last_job_id"]
+                    else None
+                ),
+                signal_url=row["signal_url"],
                 last_converted_at=row["last_converted_at"],
                 upload_count=row["upload_count"],
                 last_uploaded_at=row["last_uploaded_at"],
@@ -372,6 +398,29 @@ def list_sticker_files(job_id: str) -> list[Path]:
     return sorted(files, key=lambda path: path.name)
 
 
+def list_output_files(job_id: str) -> list[Path]:
+    out_dir = output_path(job_id)
+    if not out_dir.exists():
+        return []
+    return [path for path in out_dir.rglob("*") if path.is_file()]
+
+
+def ensure_zip(job_id: str) -> Path:
+    out_dir = output_path(job_id)
+    if not out_dir.exists():
+        raise HTTPException(status_code=404, detail="Job output not found")
+    files = list_output_files(job_id)
+    if not files:
+        raise HTTPException(status_code=404, detail="No files to download")
+    destination = zip_path(job_id)
+    if destination.exists():
+        return destination
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+        for file in files:
+            archive.write(file, file.relative_to(out_dir))
+    return destination
+
+
 async def run_conversion(
     job_id: str,
     line_url: str,
@@ -416,7 +465,14 @@ async def run_conversion(
             if not files:
                 update_status(job_id, status="failed", message="No stickers generated")
                 return
-            record_conversion(line_store_url, product_id, title, author, cover_url)
+            record_conversion(
+                line_store_url,
+                product_id,
+                title,
+                author,
+                cover_url,
+                job_id,
+            )
             update_status(
                 job_id,
                 status="converted",
@@ -473,7 +529,7 @@ async def run_upload(job_id: str, signal_uuid: str, signal_password: str, defaul
                     product_id if isinstance(product_id, str) else None,
                 )
         if isinstance(pack_id_value, str):
-            record_upload(pack_id_value)
+            record_upload(pack_id_value, signal_url)
     except Exception as exc:
         update_status(job_id, status="failed", message=str(exc))
 
@@ -579,6 +635,16 @@ async def get_file(job_id: str, filename: str) -> FileResponse:
     return FileResponse(target)
 
 
+@app.get("/api/jobs/{job_id}/download")
+async def download_job(job_id: str) -> FileResponse:
+    archive = ensure_zip(job_id)
+    return FileResponse(
+        archive,
+        media_type="application/zip",
+        filename=f"{job_id}.zip",
+    )
+
+
 @app.post("/api/jobs/{job_id}/upload", response_model=JobStatusResponse)
 async def upload_job(job_id: str, request: UploadRequest) -> JobStatusResponse:
     data = read_status(job_id)
@@ -596,7 +662,7 @@ async def get_recent(limit: int = Query(12, ge=1, le=50)) -> GalleryResponse:
     items = query_gallery(
         """
         SELECT pack_id, line_url, title, author, cover_url, last_converted_at,
-               upload_count, last_uploaded_at
+               last_job_id, signal_url, upload_count, last_uploaded_at
         FROM packs
         WHERE last_converted_at IS NOT NULL
         ORDER BY last_converted_at DESC
@@ -612,7 +678,7 @@ async def get_ranking(limit: int = Query(12, ge=1, le=50)) -> GalleryResponse:
     items = query_gallery(
         """
         SELECT pack_id, line_url, title, author, cover_url, last_converted_at,
-               upload_count, last_uploaded_at
+               last_job_id, signal_url, upload_count, last_uploaded_at
         FROM packs
         WHERE upload_count > 0
         ORDER BY upload_count DESC, last_uploaded_at DESC
@@ -632,7 +698,7 @@ async def search_gallery(
     items = query_gallery(
         """
         SELECT pack_id, line_url, title, author, cover_url, last_converted_at,
-               upload_count, last_uploaded_at
+               last_job_id, signal_url, upload_count, last_uploaded_at
         FROM packs
         WHERE title LIKE ? OR author LIKE ?
         ORDER BY last_converted_at DESC
